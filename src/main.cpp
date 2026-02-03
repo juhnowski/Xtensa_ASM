@@ -1,51 +1,60 @@
 #include <Arduino.h>
 #include "fabgl.h"
+// #include "esp_heap_caps.h" // Больше не нужен
 
 extern "C" {
     void draw_line_asm(uint8_t * pixels, int width, int start_color);
 }
 
 fabgl::VGAController VGAController;
-fabgl::Canvas        canvas(&VGAController);
 
-// 1. Создаем буфер
-uint8_t myLine[320];
+const int SPRITE_W = 128;
+const int SPRITE_H = 128;
+// Возвращаемся к статическому массиву, выровненному по 4 байта
+uint8_t spriteData[SPRITE_W * SPRITE_H] __attribute__((aligned(4))); 
+
+// 1. Создаем объект Bitmap
+fabgl::Bitmap myBitmap(SPRITE_W, SPRITE_H, spriteData, fabgl::PixelFormat::RGBA2222); 
+
+// 2. Создаем объект спрайта
+fabgl::Sprite mySprite;
 
 void setup() {
     Serial.begin(115200);
+
     VGAController.begin(GPIO_NUM_22, GPIO_NUM_19, GPIO_NUM_5, GPIO_NUM_23, GPIO_NUM_15);
-    VGAController.setResolution(VGA_320x200_75Hz);
-    
-    delay(2000); 
-    canvas.clear();
+    VGAController.setResolution(VGA_320x200_75Hz); 
 
-    // 2. Заполняем массив через ASM
-    draw_line_asm(myLine, 320, 0); 
-
-    // 3. Оформляем массив как структуру Bitmap
-    // Формат Native (8bpp), ширина 320, высота 1
-    fabgl::Bitmap bitmap(320, 1, myLine, fabgl::PixelFormat::Native);
-
-    // 4. Рисуем эту "картинку" построчно
-    for (int y = 0; y < 200; ++y) {
-        canvas.drawBitmap(0, y, &bitmap);
+    // !!! ASM-код вызывается ТОЛЬКО ЗДЕСЬ !!!
+    // Заполняем текстуру один раз
+    for (int y = 0; y < SPRITE_H; ++y) {
+        draw_line_asm(&spriteData[y * SPRITE_W], SPRITE_W, y + 50); 
     }
 
-    Serial.println("Final ASM attempt...");
+    // 3. Данные уже привязаны при инициализации Bitmap
+
+    // 4. Привязываем Bitmap к спрайту
+    mySprite.addBitmap(&myBitmap);
+    mySprite.visible = true;
+    mySprite.x = 100;
+    mySprite.y = 30;
+
+    // 5. Регистрируем единственный объект спрайта в контроллере
+    VGAController.setSprites(&mySprite, 1);
 }
 
-uint8_t frameCounter = 0;
-
 void loop() {
-    // Передаем frameCounter как начальный цвет
-    draw_line_asm(myLine, 320, frameCounter++);
+    static int dx = 1;
+    static int dy = 1;
 
-    fabgl::Bitmap bitmap(320, 1, myLine, fabgl::PixelFormat::Native);
+    // mySprite.x и mySprite.y обновляются, но данные в spriteData не меняются
+    mySprite.x += dx;
+    mySprite.y += dy;
 
-    for (int y = 0; y < 200; ++y) {
-        canvas.drawBitmap(0, y, &bitmap);
-    }
-    
-    // Скорость анимации зависит от delay
-    delay(5); 
+    if (mySprite.x <= 0 || mySprite.x >= VGAController.getScreenWidth() - SPRITE_W) dx = -dx;
+    if (mySprite.y <= 0 || mySprite.y >= VGAController.getScreenHeight() - SPRITE_H) dy = -dy;
+
+    VGAController.refreshSprites();
+
+    delay(10); 
 }
